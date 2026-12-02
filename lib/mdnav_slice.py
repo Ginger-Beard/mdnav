@@ -19,13 +19,11 @@ usage: mdnav_slice.py <buffer-in> <buffer-out> <cell-height> <cache-dir>
        [max-width-in-pixels]
 """
 
-import glob
 import hashlib
 import os
 import re
 import subprocess
 import sys
-import tempfile
 
 # A sixel image: DCS ... ST.
 BLOB = re.compile(rb"\x1bP.*?\x1b\\", re.DOTALL)
@@ -46,35 +44,26 @@ def slice_blob(blob, cell_h, cache_dir, max_width=0):
         with open(cached, "rb") as fh:
             return [ln for ln in fh.read().split(b"\n") if ln]
 
+    # Narrowed to the window on the way past, if it is wider than one. The
+    # renderer cannot do this: writing to a file, it has no way to ask the
+    # terminal how many pixels a column is, so it draws at the picture's own
+    # size and a wide diagram runs off the right. Here the size is known, and
+    # something is already being asked to open the image.
+    scale = ["-resize", "{}x>".format(max_width)] if max_width > 0 else []
+    # Brought down to one palette of its own before it is cut. Sixel holds
+    # at most 256 colours, and a picture with more -- which any resize makes
+    # of a diagram, by smoothing its edges -- gets a palette worked out for
+    # it by the encoder. Left until after the cut, that happens once per
+    # strip: a tall diagram took seconds to encode, nearly all of it spent
+    # there. Done once here it costs a fraction of a second, and every strip
+    # shares the palette chosen from the whole picture rather than each
+    # guessing from its own sliver.
+    cmd = (["convert", "sixel:-"] + scale
+           + ["+dither", "-colors", "256",
+              "-crop", "x{}".format(cell_h), "+repage", "sixel:-"])
     try:
-        with tempfile.TemporaryDirectory() as td:
-            src = os.path.join(td, "in.six")
-            with open(src, "wb") as fh:
-                fh.write(blob)
-            png = os.path.join(td, "in.png")
-            # Narrowed to the window on the way past, if it is wider than
-            # one. The renderer cannot do this: writing to a file, it has no
-            # way to ask the terminal how many pixels a column is, so it
-            # draws at the picture's own size and a wide diagram runs off
-            # the right. Here the size is known, and something is already
-            # being asked to open the image.
-            scale = ["-resize", "{}x>".format(max_width)] if max_width > 0 else []
-            subprocess.run(["convert", src] + scale + [png],
-                           check=True, capture_output=True)
-            subprocess.run(
-                ["convert", png, "-crop", "x{}".format(cell_h), "+repage",
-                 os.path.join(td, "s_%04d.png")],
-                check=True, capture_output=True,
-            )
-            files = sorted(glob.glob(os.path.join(td, "s_*.png")))
-            if not files:
-                return None
-            # Cropping to files and encoding them in one batch is an order of
-            # magnitude faster than fusing both into a single command.
-            encoded = subprocess.run(
-                ["convert"] + files + ["sixel:-"],
-                check=True, capture_output=True,
-            ).stdout
+        encoded = subprocess.run(cmd, input=blob, check=True,
+                                 capture_output=True).stdout
     except Exception:
         return None
 

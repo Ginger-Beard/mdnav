@@ -12,6 +12,7 @@ usage: python3 tests/test_helpers.py
 import importlib.util
 import io
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -255,6 +256,39 @@ with tempfile.TemporaryDirectory() as tmp:
     check("the first line is numbered 1", "\x1b[2m1\x1b[22m  import os" in numbered, True)
     check("the long line is numbered once", numbered.count("\x1b[2m5\x1b[22m"), 1)
     check("the heading above is left alone", "\x1b[2m" in numbered.split("heading")[0], False)
+
+
+# --- cutting images into strips ---------------------------------------
+# A diagram wider than the window is narrowed before it is cut, and the
+# narrowing smooths its edges into far more colours than sixel can hold.
+# Each strip used to get a palette worked out for it alone, which took
+# seconds for one tall diagram -- 13 for a file with three. The picture is
+# now given one palette before it is cut, so between them the strips use no
+# more colours than one sixel image can; cut first, they used about a
+# thousand.
+if shutil.which("convert"):
+    group("slicing images")
+    slice_ = load("mdnav_slice")
+    draw = ["convert", "-size", "2400x600", "gradient:#ffffff-#ddeeff",
+            "-fill", "#3366cc"]
+    for i in range(12):
+        draw += ["-draw", "roundrectangle {},{} {},{} 20,20".format(
+            i * 200 + 20, 40 + i * 30, i * 200 + 160, 200 + i * 30)]
+    draw += ["-fill", "#222222", "-pointsize", "28"]
+    for i in range(12):
+        draw += ["-annotate", "+{}+{}".format(i * 200 + 25, 260 + i * 25),
+                 "Service {}".format(i)]
+    draw += ["sixel:-"]
+    blob = subprocess.run(draw, check=True, capture_output=True).stdout
+    with tempfile.TemporaryDirectory() as tmp:
+        strips = slice_.slice_blob(blob, 20, os.path.join(tmp, "cache"), 800) or []
+    check("a 600px picture narrowed to 800 wide is 200 tall: ten strips",
+          len(strips), 10)
+    check("every strip is one row tall",
+          {slice_.strip_height(s) for s in strips}, {20})
+    colours = {c for s in strips
+               for c in re.findall(rb"#\d+;2;(\d+;\d+;\d+)", s)}
+    check("the strips share one palette", len(colours) <= 256, True)
 
 
 # --- summary ----------------------------------------------------------
